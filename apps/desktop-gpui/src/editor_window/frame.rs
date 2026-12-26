@@ -42,27 +42,6 @@ pub(super) struct FrameControls {
     trigger_bounds: ui::SliderTrack,
     fields: Option<[Entity<ui::TextInputState>; 2]>,
     editing: Option<FrameField>,
-    style_target: Option<StyleFrameTarget>,
-}
-
-struct StyleFrameTarget {
-    index: usize,
-    fingerprint: String,
-}
-
-impl StyleFrameTarget {
-    fn capture(project: &ProjectConfiguration, index: usize) -> Option<Self> {
-        let segment = project.timeline.as_ref()?.style_segments.get(index)?;
-        Some(Self {
-            index,
-            fingerprint: serde_json::to_string(segment).ok()?,
-        })
-    }
-
-    fn matches(&self, project: &ProjectConfiguration) -> bool {
-        Self::capture(project, self.index)
-            .is_some_and(|target| target.fingerprint == self.fingerprint)
-    }
 }
 
 impl FrameControls {
@@ -129,44 +108,6 @@ fn apply_frame_change(project: &mut ProjectConfiguration, change: FrameChange) -
     project.background.frame != previous
 }
 
-fn apply_targeted_frame_change(
-    project: &mut ProjectConfiguration,
-    target: Option<&StyleFrameTarget>,
-    change: FrameChange,
-) -> bool {
-    let Some(target) = target else {
-        return apply_frame_change(project, change);
-    };
-    if !target.matches(project) {
-        return false;
-    }
-    let mut scoped = project.clone();
-    let Some(segment) = project
-        .timeline
-        .as_ref()
-        .and_then(|timeline| timeline.style_segments.get(target.index))
-    else {
-        return false;
-    };
-    scoped.background = segment
-        .overrides
-        .background
-        .clone()
-        .unwrap_or_else(|| project.background.clone());
-    if !apply_frame_change(&mut scoped, change) {
-        return false;
-    }
-    let Some(segment) = project
-        .timeline
-        .as_mut()
-        .and_then(|timeline| timeline.style_segments.get_mut(target.index))
-    else {
-        return false;
-    };
-    segment.overrides.background = Some(scoped.background);
-    true
-}
-
 fn button_content(style: FrameStyle) -> (&'static str, &'static str) {
     if style == FrameStyle::None {
         return ("画框", "icons/app-window-mac.svg");
@@ -179,50 +120,25 @@ fn button_content(style: FrameStyle) -> (&'static str, &'static str) {
 }
 
 impl EditorWindow {
+    /// The frame is project-level canvas chrome: `ProjectConfiguration::style_at`
+    /// re-applies `project.background.frame` after any per-clip or per-style
+    /// background override, and the output canvas size is derived from it. So
+    /// the global frame is always what the preview and export render.
     fn frame_background(&self) -> &cap_project::BackgroundConfiguration {
-        let index = if self.frame_controls.open {
-            self.frame_controls
-                .style_target
-                .as_ref()
-                .map(|target| target.index)
-        } else {
-            self.selected_style_index()
-        };
-        index
-            .and_then(|index| {
-                self.project
-                    .timeline
-                    .as_ref()?
-                    .style_segments
-                    .get(index)?
-                    .overrides
-                    .background
-                    .as_ref()
-            })
-            .unwrap_or(&self.project.background)
+        &self.project.background
     }
 
     pub(crate) fn dismiss_frame_controls(&mut self, cx: &mut Context<Self>) {
         self.finish_frame_text_edit(cx);
         self.frame_controls.open = false;
-        self.frame_controls.style_target = None;
     }
 
     fn edit_frame(&mut self, change: FrameChange, window: &mut Window, cx: &mut Context<Self>) {
         if !self.frame_controls.open {
             return;
         }
-        if !apply_targeted_frame_change(
-            &mut self.project,
-            self.frame_controls.style_target.as_ref(),
-            change,
-        ) {
+        if !apply_frame_change(&mut self.project, change) {
             return;
-        }
-        if let Some(target) = &mut self.frame_controls.style_target
-            && let Some(next) = StyleFrameTarget::capture(&self.project, target.index)
-        {
-            *target = next;
         }
         self.project_changed(window, cx);
     }
@@ -257,9 +173,6 @@ impl EditorWindow {
                             this.focus_root(window, cx);
                             this.toolbar_menu = None;
                             this.add_track = None;
-                            this.frame_controls.style_target = this
-                                .selected_style_index()
-                                .and_then(|index| StyleFrameTarget::capture(&this.project, index));
                             this.frame_controls.open = true;
                             cx.notify();
                         }
@@ -351,7 +264,6 @@ impl EditorWindow {
     pub(super) fn close_frame_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_frame_text_edit(cx);
         self.frame_controls.open = false;
-        self.frame_controls.style_target = None;
         self.focus_root(window, cx);
         cx.notify();
     }
@@ -411,36 +323,6 @@ impl EditorWindow {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.gray(12))
                             .child("画框"),
-                    )
-                    .child(
-                        div().text_size(px(11.)).text_color(theme.gray(10)).child(
-                            match &self.frame_controls.style_target {
-                                Some(target) if !target.matches(&self.project) => {
-                                    "此样式已变化，请关闭并重新打开画框面板。".to_string()
-                                }
-                                Some(target)
-                                    if self
-                                        .project
-                                        .timeline
-                                        .as_ref()
-                                        .and_then(|timeline| {
-                                            timeline.style_segments.get(target.index)
-                                        })
-                                        .is_some_and(|segment| {
-                                            segment.overrides.background.is_none()
-                                        }) =>
-                                {
-                                    format!(
-                                        "仅作用于样式 {} · 编辑后启用独立背景。",
-                                        target.index + 1
-                                    )
-                                }
-                                Some(target) => {
-                                    format!("仅作用于样式 {} · 不改变全局设置。", target.index + 1)
-                                }
-                                None => "全局画框 · 应用于继承全局背景的所有样式。".to_string(),
-                            },
-                        ),
                     ),
             )
             .child(div().flex().flex_col().gap(px(2.)).p(px(6.)).children(
@@ -757,59 +639,5 @@ mod tests {
                 .style,
             FrameStyle::Macbook
         );
-    }
-}
-
-#[cfg(test)]
-mod style_image_tests {
-    use super::*;
-
-    #[test]
-    fn style_image_frame_opt_in_preserves_globals_and_rejects_stale_target() {
-        let mut project: ProjectConfiguration = serde_json::from_value(serde_json::json!({"timeline":{"zoomSegments":[],"segments":[],"styleSegments":[{"start":1,"end":5,"name":"A"},{"start":7,"end":9,"name":"B"}]}})).unwrap();
-        let base = project.background.clone();
-        let target = StyleFrameTarget::capture(&project, 0).unwrap();
-        assert!(apply_targeted_frame_change(
-            &mut project,
-            Some(&target),
-            FrameChange::Style(FrameStyle::Browser)
-        ));
-        assert_eq!(
-            serde_json::to_value(&project.background).unwrap(),
-            serde_json::to_value(&base).unwrap()
-        );
-        let target = StyleFrameTarget::capture(&project, 0).unwrap();
-        assert!(apply_targeted_frame_change(
-            &mut project,
-            Some(&target),
-            FrameChange::Text(FrameField::Url, "example.com".into())
-        ));
-        let target = StyleFrameTarget::capture(&project, 0).unwrap();
-        project.timeline.as_mut().unwrap().style_segments.swap(0, 1);
-        assert!(!apply_targeted_frame_change(
-            &mut project,
-            Some(&target),
-            FrameChange::Style(FrameStyle::Windows)
-        ));
-        assert!(
-            project.timeline.as_ref().unwrap().style_segments[0]
-                .overrides
-                .background
-                .is_none()
-        );
-        assert_eq!(
-            serde_json::to_value(&project.background).unwrap(),
-            serde_json::to_value(&base).unwrap()
-        );
-        let frame = project.timeline.as_ref().unwrap().style_segments[1]
-            .overrides
-            .background
-            .as_ref()
-            .unwrap()
-            .frame
-            .as_ref()
-            .unwrap();
-        assert_eq!(frame.style, FrameStyle::Browser);
-        assert_eq!(frame.url, "example.com");
     }
 }

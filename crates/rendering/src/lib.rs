@@ -3569,9 +3569,29 @@ impl ProjectUniforms {
 
         match &project.aspect_ratio {
             None => {
+                // `padding` frames the card, so the decorative frame's chrome
+                // sits outside the padded content box and the auto canvas
+                // grows by the insets (canvas = card + padding margin). With
+                // the bare content aspect, a fullscreen 16:9 recording wrapped
+                // in a title-bar frame (top inset) had to shrink horizontally
+                // to fit the box, leaving empty bands on both sides. With no
+                // active frame the insets are zero and the math is unchanged.
                 let scale = 1.0 + padding_factor * 2.0;
-                let width = ((crop.size.x as f64 * scale) as u32).saturating_add(1) & !1;
-                let height = ((crop.size.y as f64 * scale) as u32).saturating_add(1) & !1;
+                let style =
+                    cap_project::FrameConfiguration::active_style(project.background.frame.as_ref());
+                let (horizontal, vertical) = match style {
+                    FrameStyle::None => (0.0, 0.0),
+                    style => {
+                        let insets = frame_chrome::chrome_insets(style);
+                        (insets.left + insets.right, insets.top + insets.bottom)
+                    }
+                };
+                let width = ((crop.size.x as f64 * scale
+                    + crop.size.y as f64 * horizontal) as u32)
+                    .saturating_add(1)
+                    & !1;
+                let height = ((crop.size.y as f64 * (scale + vertical)) as u32).saturating_add(1)
+                    & !1;
                 (width, height)
             }
             Some(AspectRatio::Square) => Self::fixed_aspect_base_size(&crop, 1.0, padding_factor),
@@ -5815,6 +5835,50 @@ mod tests {
         assert!(layout.outer_offset.x >= 0.0 && layout.outer_offset.y >= 0.0);
         assert!(layout.outer_offset.x + layout.outer_size.x <= out_w as f64 + 1e-6);
         assert!(layout.outer_offset.y + layout.outer_size.y <= out_h as f64 + 1e-6);
+    }
+
+    #[test]
+    fn frame_preset_on_a_fullscreen_recording_fills_the_canvas_width() {
+        // A 16:9 fullscreen recording with no padding and a top-bar frame: the
+        // auto canvas must grow vertically for the chrome instead of shrinking
+        // the card horizontally, which used to leave empty bands on both sides.
+        let options = render_options(2560, 1440);
+        let mut project = ProjectConfiguration::default();
+        project.background.padding = 0.0;
+        project.background.frame = Some(cap_project::FrameConfiguration {
+            style: FrameStyle::Browser,
+            ..Default::default()
+        });
+        let resolution_base = XY::new(2560, 1440);
+        let (out_w, out_h) = ProjectUniforms::get_output_size(&options, &project, resolution_base);
+        let layout = ProjectUniforms::display_layout(&options, &project, resolution_base);
+        let insets = frame_chrome::chrome_insets(FrameStyle::Browser);
+
+        // Canvas = 16:9 content plus the browser bar (16:9 / 1.075 ≈ 1.654).
+        let card_aspect = (16.0 / 9.0) / (1.0 + insets.top);
+        let out_aspect = out_w as f64 / out_h as f64;
+        assert!(
+            (out_aspect - card_aspect).abs() < 0.02,
+            "canvas {out_w}x{out_h} should follow the framed card aspect"
+        );
+
+        // The framed card spans the whole canvas width, edge to edge.
+        assert!(layout.outer_offset.x.abs() < 3.0);
+        assert!(layout.outer_offset.y.abs() < 1.5);
+        assert!((layout.outer_size.x - out_w as f64).abs() < 3.0);
+        assert!((layout.outer_size.y - out_h as f64).abs() < 3.0);
+
+        // And the video inside keeps its 16:9 recording aspect, unshrunk.
+        let content_aspect = layout.content_size.x / layout.content_size.y;
+        assert!((content_aspect - 16.0 / 9.0).abs() < 1e-6);
+        assert!((layout.content_size.y - out_h as f64 / (1.0 + insets.top)).abs() < 2.0);
+
+        // Removing the frame returns the exact 16:9 canvas.
+        project.background.frame = None;
+        assert_eq!(
+            ProjectUniforms::get_output_size(&options, &project, resolution_base),
+            (2560, 1440)
+        );
     }
 
     #[test]

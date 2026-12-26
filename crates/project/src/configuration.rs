@@ -2863,6 +2863,16 @@ impl ProjectConfiguration {
         if let Some(cursor) = self.style_override_at(time, |overrides| overrides.cursor.as_ref()) {
             configuration.to_mut().cursor = cursor.clone();
         }
+        // The decorative frame is project-level canvas chrome: the output
+        // canvas aspect and size are derived from `background.frame`, so a
+        // style or per-clip background snapshot must never freeze it. Without
+        // this, any clip that had ever captured its own background kept
+        // rendering (and exporting) its old frame while the Frame panel kept
+        // writing the global one, so changing the preset or theme looked like
+        // it did nothing.
+        if configuration.background.frame != self.background.frame {
+            configuration.to_mut().background.frame = self.background.frame.clone();
+        }
         configuration
     }
 
@@ -3372,6 +3382,61 @@ mod tests {
             12.0
         );
         assert_eq!(json["timeline"]["imageSegments"][0]["lockAspect"], false);
+    }
+
+    #[test]
+    fn frame_stays_project_wide_when_backgrounds_are_overridden() {
+        let mut config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "background": {
+                "frame": { "style": "windows", "theme": "dark", "url": "cap.so", "title": "" }
+            },
+            "timeline": {
+                "zoomSegments": [],
+                "segments": [
+                    { "recordingSegment": 0, "start": 0.0, "end": 4.0, "timescale": 1.0 },
+                    {
+                        "recordingSegment": 0, "start": 4.0, "end": 8.0, "timescale": 1.0,
+                        "settings": {
+                            "background": {
+                                "padding": 12.0,
+                                "frame": { "style": "browser", "theme": "light", "url": "stale.example", "title": "" }
+                            }
+                        }
+                    }
+                ],
+                "styleSegments": [{
+                    "start": 0.0, "end": 4.0, "name": "Old",
+                    "overrides": {
+                        "background": {
+                            "padding": 30.0,
+                            "frame": { "style": "macbook", "theme": "light", "url": "x", "title": "" }
+                        }
+                    }
+                }]
+            }
+        }))
+        .unwrap();
+
+        // A style segment's background override applies its padding, but the
+        // decorative frame stays the project-wide one.
+        let styled = config.style_at(1.0);
+        assert_eq!(styled.background.padding, 30.0);
+        let frame = styled.background.frame.as_ref().unwrap();
+        assert_eq!(frame.style, FrameStyle::Windows);
+        assert_eq!(frame.theme, FrameTheme::Dark);
+
+        // Same rule for a clip's independent background snapshot.
+        let clipped = config.style_at(5.0);
+        assert_eq!(clipped.background.padding, 12.0);
+        let frame = clipped.background.frame.as_ref().unwrap();
+        assert_eq!(frame.style, FrameStyle::Windows);
+        assert_eq!(frame.theme, FrameTheme::Dark);
+        assert_eq!(frame.url, "cap.so");
+
+        // Switching or clearing the project frame is seen at every time.
+        config.background.frame = None;
+        assert!(config.style_at(1.0).background.frame.is_none());
+        assert!(config.style_at(5.0).background.frame.is_none());
     }
 
     #[test]

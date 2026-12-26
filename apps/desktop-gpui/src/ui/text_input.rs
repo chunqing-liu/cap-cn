@@ -37,8 +37,11 @@
 //! Two consequences shape the whole design:
 //!
 //! - **Every chord is a bound action in the `TextInput` key context.**
-//!   Backspace, the arrows, `cmd-a`, `cmd-c/x/v`, `cmd-z` and the rest are
-//!   [`bind_keys`]'s bindings, scoped to `TextInput`. Because a matched binding
+//!   Backspace, the arrows, select-all / copy / cut / paste / undo and the
+//!   rest are [`bind_keys`]'s bindings, scoped to `TextInput` and spelled
+//!   with each platform's primary modifier (`cmd-` on macOS, `ctrl-`
+//!   elsewhere — gpui's `cmd` is the Super key off macOS). Because a matched
+//!   binding
 //!   consumes the keystroke, a focused field *structurally* prevents the
 //!   editor's Backspace-deletes-the-selection and Cmd-Z-undoes-the-project
 //!   handlers from firing. That is the key-context discipline, and it is a
@@ -140,35 +143,46 @@ pub const KEY_CONTEXT: &str = "TextInput";
 /// the letter `a` could never be typed.
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some(KEY_CONTEXT);
-    cx.bind_keys([
+    let mut bindings = vec![
         KeyBinding::new("backspace", Backspace, ctx),
         KeyBinding::new("delete", DeleteForward, ctx),
         KeyBinding::new("alt-backspace", DeleteWordLeft, ctx),
         KeyBinding::new("alt-delete", DeleteWordRight, ctx),
-        KeyBinding::new("cmd-backspace", DeleteToLineStart, ctx),
-        KeyBinding::new("cmd-delete", DeleteToLineEnd, ctx),
         KeyBinding::new("left", MoveLeft, ctx),
         KeyBinding::new("right", MoveRight, ctx),
         KeyBinding::new("up", MoveUp, ctx),
         KeyBinding::new("down", MoveDown, ctx),
         KeyBinding::new("alt-left", MoveWordLeft, ctx),
         KeyBinding::new("alt-right", MoveWordRight, ctx),
-        KeyBinding::new("cmd-left", MoveToLineStart, ctx),
-        KeyBinding::new("cmd-right", MoveToLineEnd, ctx),
         KeyBinding::new("home", MoveToLineStart, ctx),
         KeyBinding::new("end", MoveToLineEnd, ctx),
-        KeyBinding::new("cmd-up", MoveToStart, ctx),
-        KeyBinding::new("cmd-down", MoveToEnd, ctx),
         KeyBinding::new("shift-left", SelectLeft, ctx),
         KeyBinding::new("shift-right", SelectRight, ctx),
         KeyBinding::new("shift-up", SelectUp, ctx),
         KeyBinding::new("shift-down", SelectDown, ctx),
         KeyBinding::new("alt-shift-left", SelectWordLeft, ctx),
         KeyBinding::new("alt-shift-right", SelectWordRight, ctx),
-        KeyBinding::new("cmd-shift-left", SelectToLineStart, ctx),
-        KeyBinding::new("cmd-shift-right", SelectToLineEnd, ctx),
         KeyBinding::new("shift-home", SelectToLineStart, ctx),
         KeyBinding::new("shift-end", SelectToLineEnd, ctx),
+        KeyBinding::new("enter", Confirm, ctx),
+        KeyBinding::new("escape", Cancel, ctx),
+    ];
+
+    // `cmd-` is the Super/Windows key everywhere except macOS: gpui parses
+    // `cmd` as `Modifiers::platform`, so the macOS chords never matched Ctrl
+    // on Windows and Ctrl+C / Ctrl+V / Ctrl+A silently did nothing in every
+    // field. Bind each platform's own primary modifier instead -- Command on
+    // macOS, Control on Windows/Linux.
+    #[cfg(target_os = "macos")]
+    bindings.extend([
+        KeyBinding::new("cmd-backspace", DeleteToLineStart, ctx),
+        KeyBinding::new("cmd-delete", DeleteToLineEnd, ctx),
+        KeyBinding::new("cmd-left", MoveToLineStart, ctx),
+        KeyBinding::new("cmd-right", MoveToLineEnd, ctx),
+        KeyBinding::new("cmd-up", MoveToStart, ctx),
+        KeyBinding::new("cmd-down", MoveToEnd, ctx),
+        KeyBinding::new("cmd-shift-left", SelectToLineStart, ctx),
+        KeyBinding::new("cmd-shift-right", SelectToLineEnd, ctx),
         KeyBinding::new("cmd-shift-up", SelectToStart, ctx),
         KeyBinding::new("cmd-shift-down", SelectToEnd, ctx),
         KeyBinding::new("cmd-a", SelectAll, ctx),
@@ -178,10 +192,35 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-z", Undo, ctx),
         KeyBinding::new("cmd-shift-z", Redo, ctx),
         KeyBinding::new("cmd-y", Redo, ctx),
-        KeyBinding::new("enter", Confirm, ctx),
-        KeyBinding::new("escape", Cancel, ctx),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, ctx),
     ]);
+
+    #[cfg(not(target_os = "macos"))]
+    bindings.extend([
+        KeyBinding::new("ctrl-backspace", DeleteWordLeft, ctx),
+        KeyBinding::new("ctrl-delete", DeleteWordRight, ctx),
+        KeyBinding::new("ctrl-left", MoveWordLeft, ctx),
+        KeyBinding::new("ctrl-right", MoveWordRight, ctx),
+        KeyBinding::new("ctrl-up", MoveToStart, ctx),
+        KeyBinding::new("ctrl-down", MoveToEnd, ctx),
+        KeyBinding::new("ctrl-home", MoveToStart, ctx),
+        KeyBinding::new("ctrl-end", MoveToEnd, ctx),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, ctx),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, ctx),
+        KeyBinding::new("ctrl-shift-up", SelectToStart, ctx),
+        KeyBinding::new("ctrl-shift-down", SelectToEnd, ctx),
+        KeyBinding::new("ctrl-shift-home", SelectToStart, ctx),
+        KeyBinding::new("ctrl-shift-end", SelectToEnd, ctx),
+        KeyBinding::new("ctrl-a", SelectAll, ctx),
+        KeyBinding::new("ctrl-c", Copy, ctx),
+        KeyBinding::new("ctrl-x", Cut, ctx),
+        KeyBinding::new("ctrl-v", Paste, ctx),
+        KeyBinding::new("ctrl-z", Undo, ctx),
+        KeyBinding::new("ctrl-shift-z", Redo, ctx),
+        KeyBinding::new("ctrl-y", Redo, ctx),
+    ]);
+
+    cx.bind_keys(bindings);
 }
 
 // -- The focus gate for bare printable keys -----------------------------------
